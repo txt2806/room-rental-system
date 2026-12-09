@@ -1,0 +1,42 @@
+# dependencies
+/node_modules
+/.pnpm-store
+
+# next.js
+/.next/
+/.next-dev/
+/out/
+/storage/
+/analyze/
+
+# production
+/build
+
+# env files
+.env
+.env.production
+.env*.local
+!.env.example
+!.env.production.example
+
+# local AI agent skills, prompts, specs & generated diagrams (keep locally, do not push)
+/.agents/
+/.archify/
+/floorplan/
+/docs/
+/AGENTS.md
+/DANH_SACH_SKILLS_VA_AGENTS.md
+/DESIGN.md
+/PRODUCT.md
+/skills-lock.json
+
+# logs
+*.log
+
+# vercel
+.vercel
+
+# typescript
+*.tsbuildinfo
+next-env.d.ts
+

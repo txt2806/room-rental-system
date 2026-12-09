@@ -1,0 +1,160 @@
+# ==============================================================================
+# HT Apartment — Production Stack cho VPS (Nginx + Next.js + PostGIS)
+#
+# Điểm mạnh bảo mật & hiệu năng:
+# - `nginx` lắng nghe cổng host `${NGINX_HTTP_BIND:-80}:8080` (có thể đặt `127.0.0.1:8080` nếu dùng Caddy/Nginx+Certbot phía trước trên VPS)
+# - `db` nằm trong mạng `data_net` internal: true (cách ly tuyệt đối, không mở cổng 5432 ra ngoài) + cấu hình SSD
+# - `migrate` chạy one-shot với PostgreSQL advisory lock trước khi `app` khởi động
+# - `ht_prod_uploads` volume bền vững: `app` ghi ảnh upload (:rw), `nginx` phục vụ sendfile (:ro)
+# ==============================================================================
+name: ht-apartment-prod
+
+services:
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: ht-nginx
+    restart: unless-stopped
+    ports:
+      - "${NGINX_HTTP_BIND:-80}:8080"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/conf.d:/etc/nginx/conf.d:ro
+      - ./nginx/snippets:/etc/nginx/snippets:ro
+      - ht_prod_uploads:/var/www/uploads:ro
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=128m
+      - /var/log/nginx:rw,noexec,nosuid,size=64m
+    depends_on:
+      app:
+        condition: service_healthy
+    networks:
+      - edge_net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/nginx-health | grep -q ok"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ht-migrate
+    restart: "no"
+    command: ["node", "scripts/db-migrate.mjs"]
+    env_file:
+      - path: ${ENV_FILE:-.env.production}
+        required: true
+    environment:
+      NODE_ENV: production
+      MIGRATION_DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@db:5432/${POSTGRES_DB:-ht_apartment}
+      APP_DB_USER: ${APP_DB_USER:-ht_app}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:-${POSTGRES_PASSWORD}}
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - data_net
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ht-app
+    restart: unless-stopped
+    expose:
+      - "3000"
+    env_file:
+      - path: ${ENV_FILE:-.env.production}
+        required: true
+    environment:
+      NODE_ENV: production
+      UPLOAD_STORAGE_DIR: /app/storage/uploads
+      DATABASE_URL: postgres://${APP_DB_USER:-ht_app}:${APP_DB_PASSWORD:-${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}}@db:5432/${POSTGRES_DB:-ht_apartment}
+    volumes:
+      - ht_prod_uploads:/app/storage/uploads
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    networks:
+      - edge_net
+      - data_net
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=128m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    deploy:
+      resources:
+        limits:
+          memory: 1024M
+
+  db:
+    image: postgis/postgis:15-3.3
+    container_name: ht-postgis-prod
+    restart: unless-stopped
+    # Tham số tối ưu PostgreSQL cho SSD VPS (ưu tiên Index/GiST Scan, tắt JIT overhead trên OLTP < 5ms)
+    command:
+      [
+        "postgres",
+        "-c", "shared_buffers=256MB",
+        "-c", "effective_cache_size=768MB",
+        "-c", "work_mem=8MB",
+        "-c", "random_page_cost=1.1",
+        "-c", "jit=off"
+      ]
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:-ht_apartment}
+    volumes:
+      - ht_prod_pgdata:/var/lib/postgresql/data
+    networks:
+      - data_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-postgres} -d $${POSTGRES_DB:-ht_apartment}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          memory: 1024M
+
+networks:
+  edge_net:
+    driver: bridge
+  data_net:
+    driver: bridge
+    internal: true
+
+volumes:
+  ht_prod_pgdata:
+  ht_prod_uploads:
